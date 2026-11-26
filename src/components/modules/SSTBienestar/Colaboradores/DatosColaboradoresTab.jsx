@@ -2,14 +2,16 @@
 // ═══════════════════════════════════════════════════════════════════
 // SST y Bienestar → "Datos Colaboradores"
 //   Portada  → indicadores + filtros + tarjetas con foto
-//   Detalle  → ficha completa por pestañas (Personal · Laboral · Seg. social y SST · Hijos)
+//   Detalle  → ficha completa por pestañas (Personal · Laboral · Seg. social y SST · Hijos · Salud y exámenes)
 //   Form     → crear / editar (incluye hijos y salario si hay permiso)
 //
 // Permisos (sst_bienestar:colaboradores:*):
 //   access  → ver la pestaña (admin y gerencia siempre)
 //   create / edit / delete → admin o asignado
 //   salario → ver: admin, gerencia o asignado · editar: admin o asignado
-//   export  → Excel sobre el formato RE-GH-04 (formato_vinculado 'base_datos_empleados')
+//   salud   → igual que salario (peso, estatura, medicamentos, enfermedades, alergias, exámenes)
+//   export  → Excel RE-GH-04 (formato_vinculado 'base_datos_empleados')
+//   terminar → botón "Terminar contrato" (avisa a SST y contabilidad por correo)
 // Datos: hook useColaboradores (lista única ec_empleado + colaborador_*).
 // ═══════════════════════════════════════════════════════════════════
 
@@ -18,14 +20,14 @@ import { Dialog, DialogContent, DialogTitle, DialogDescription } from '@/app/com
 import {
   Users, Search, Plus, Pencil, Trash2, Camera, Loader2, AlertTriangle, CheckCircle2, X,
   Cake, Baby, Briefcase, Phone, Mail, MapPin, HeartPulse, Shirt, UserX, UserCheck,
-  CalendarClock, FileText, ShieldCheck, User, FileSpreadsheet, Landmark,
+  CalendarClock, FileText, ShieldCheck, User, FileSpreadsheet, Landmark, Stethoscope,
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useFormato, etiquetaFormato } from '@/hooks/useFormatoVinculado';
 import { exportColaboradores } from '@/utils/exportColaboradores';
 import {
   useColaboradores, DEPARTAMENTOS, TIPOS_CONTRATO, ESTADOS_CIVILES, TIPOS_SANGRE,
-  NIVELES_EDUCATIVOS, PARENTESCOS, DIAS_AVISO_CONTRATO,
+  NIVELES_EDUCATIVOS, PARENTESCOS, DIAS_AVISO_CONTRATO, TIPOS_EXAMEN, calcularIMC, MOTIVOS_RETIRO,
   fmtFecha, hoyISO, calcularEdad, edadHijo, antiguedad, diasHasta, cumpleEsteMes,
   estadoContrato, iniciales, parseLocalDate,
 } from '@/hooks/useColaboradores';
@@ -164,10 +166,12 @@ const FORM_VACIO = {
   fecha_examen_ingreso: '', fecha_proximo_examen: '',
   talla_camisa: '', talla_pantalon: '', talla_calzado: '', observaciones: '',
   hijos: [], salario: '', banco: '', numero_cuenta: '',
+  salud: { peso_kg: '', estatura_cm: '', fecha_medicion: '', medicamentos: '', enfermedades: '', alergias: '' },
 };
+const EXAMEN_VACIO = { tipo: '', fecha: '', resultado: '', recomendaciones: '', seguimiento: '', proximo_control: '' };
 
 function formDesde(c) {
-  if (!c) return { ...FORM_VACIO, hijos: [] };
+  if (!c) return { ...FORM_VACIO, hijos: [], salud: { ...FORM_VACIO.salud } };
   const f = c.ficha || {};
   const out = { ...FORM_VACIO };
   Object.keys(FORM_VACIO).forEach((k) => {
@@ -180,6 +184,7 @@ function formDesde(c) {
   out.salario = c.pago?.salario ?? '';
   out.banco = c.pago?.banco ?? '';
   out.numero_cuenta = c.pago?.numero_cuenta ?? '';
+  out.salud = Object.fromEntries(Object.keys(FORM_VACIO.salud).map((k) => [k, c.salud?.[k] ?? '']));
   return out;
 }
 
@@ -194,6 +199,9 @@ export default function DatosColaboradoresTab() {
     salarioVer: isGerencia || hasPermission(`${P}:salario`),
     salarioEdit: hasPermission(`${P}:salario`),
     export:     hasPermission(`${P}:export`),
+    saludVer:   isGerencia || hasPermission(`${P}:salud`),
+    saludEdit:  hasPermission(`${P}:salud`),
+    terminar:   hasPermission(`${P}:terminar`) || hasPermission(`${P}:edit`),
   };
   const { formato } = useFormato('base_datos_empleados');
   const [exportando, setExportando] = useState(false);
@@ -201,7 +209,8 @@ export default function DatosColaboradoresTab() {
   const {
     colaboradores, fotoUrls, loading, error, fetchAll,
     createColaborador, updateColaborador, cambiarFoto,
-    retirarColaborador, reactivarColaborador, deleteColaborador,
+    retirarColaborador, terminarContrato, reactivarColaborador, deleteColaborador,
+    saveExamen, deleteExamen,
   } = useColaboradores();
 
   // Filtros
@@ -217,7 +226,8 @@ export default function DatosColaboradoresTab() {
   const [form, setForm] = useState(null);             // { colab|null, data }
   const [fotoNueva, setFotoNueva] = useState(null);   // File
   const [quitarFoto, setQuitarFoto] = useState(false);
-  const [confirm, setConfirm] = useState(null);       // { tipo:'retirar'|'eliminar', colab, fecha }
+  const [confirm, setConfirm] = useState(null);       // { tipo:'retirar'|'terminar'|'eliminar'|'examen', colab, fecha, motivo, detalle, examen }
+  const [exModal, setExModal] = useState(null);       // { colab, id|null, data }
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState(null);
   const fotoRef = useRef(null);
@@ -279,6 +289,7 @@ export default function DatosColaboradoresTab() {
     return { ...f, data: { ...f.data, hijos } };
   });
   const addHijo = () => setForm((f) => ({ ...f, data: { ...f.data, hijos: [...f.data.hijos, { nombre: '', fecha_nacimiento: '', edad_registrada: '' }] } }));
+  const setSalud = (k, v) => setForm((f) => ({ ...f, data: { ...f.data, salud: { ...f.data.salud, [k]: v } } }));
   const delHijo = (i) => setForm((f) => ({ ...f, data: { ...f.data, hijos: f.data.hijos.filter((_, j) => j !== i) } }));
 
   const guardar = async (e) => {
@@ -286,6 +297,7 @@ export default function DatosColaboradoresTab() {
     setSaving(true);
     const data = { ...form.data };
     if (!can.salarioEdit) { delete data.salario; delete data.banco; delete data.numero_cuenta; } // undefined → el hook no los toca
+    if (!can.saludEdit) delete data.salud;
     const r = form.colab
       ? await updateColaborador(form.colab, data, { fotoFile: fotoNueva, quitarFoto })
       : await createColaborador(data, fotoNueva);
@@ -313,10 +325,18 @@ export default function DatosColaboradoresTab() {
     setSaving(true);
     let r;
     if (confirm.tipo === 'retirar') r = await retirarColaborador(confirm.colab, confirm.fecha || hoyISO());
+    if (confirm.tipo === 'terminar') r = await terminarContrato(confirm.colab, confirm.fecha, [confirm.motivo, confirm.detalle].filter(Boolean).join(' — '));
     if (confirm.tipo === 'eliminar') r = await deleteColaborador(confirm.colab);
+    if (confirm.tipo === 'examen') r = await deleteExamen(confirm.examen.id);
     setSaving(false);
     if (r?.success) {
-      setMsg({ type: 'ok', text: confirm.tipo === 'retirar' ? 'Colaborador marcado como retirado.' : 'Ficha eliminada.' });
+      setMsg({ type: 'ok', text:
+        confirm.tipo === 'terminar'
+          ? (r.correoOk
+              ? 'Contrato terminado. Se envió correo a SST (examen de egreso) y a contabilidad (liquidación).'
+              : 'Contrato terminado. El correo no salió ahora; se enviará en el envío automático de mañana.')
+          : confirm.tipo === 'retirar' ? 'Colaborador marcado como retirado.'
+          : confirm.tipo === 'examen' ? 'Examen eliminado.' : 'Ficha eliminada.' });
       if (confirm.tipo === 'eliminar') setDetalle(null);
       setConfirm(null);
     } else {
@@ -331,6 +351,16 @@ export default function DatosColaboradoresTab() {
     setSaving(false);
     setMsg(r.success ? { type: 'ok', text: 'Colaborador reactivado.' } : { type: 'error', text: r.error });
   };
+
+  const guardarExamen = async (e) => {
+    e?.preventDefault?.();
+    setSaving(true);
+    const r = await saveExamen(exModal.colab.id, exModal.data, exModal.id);
+    setSaving(false);
+    if (r.success) { setMsg({ type: 'ok', text: exModal.id ? 'Examen actualizado.' : 'Examen registrado.' }); setExModal(null); }
+    else setMsg({ type: 'error', text: r.error, enExamen: true });
+  };
+  const setEx = (k, v) => setExModal((m) => ({ ...m, data: { ...m.data, [k]: v } }));
 
   const descargarExcel = async () => {
     setExportando(true);
@@ -435,6 +465,7 @@ export default function DatosColaboradoresTab() {
       { id: 'laboral',  label: 'Laboral',  icon: Briefcase },
       { id: 'social',   label: 'Seg. social y SST', icon: HeartPulse },
       { id: 'familia',  label: `Hijos (${c.hijos?.length || 0})`, icon: Baby },
+      ...(can.saludVer ? [{ id: 'salud', label: 'Salud y exámenes', icon: Stethoscope }] : []),
     ];
     return (
       <div className="grid gap-5 md:grid-cols-[220px_minmax(0,1fr)]">
@@ -447,7 +478,7 @@ export default function DatosColaboradoresTab() {
           <p style={{ fontSize: 12.5, color: C.text2 }}>C.C. {Number(c.cedula).toLocaleString('es-CO')}</p>
           {f.codigo && <p style={{ fontSize: 12, color: C.text3 }}>{f.codigo}</p>}
           <div style={{ display: 'flex', gap: 4, justifyContent: 'center', flexWrap: 'wrap', marginTop: 8 }}>
-            {ret ? <Tag color="#4b5563">Retirado {f.fecha_retiro ? `· ${fmtFecha(f.fecha_retiro)}` : ''}</Tag> : <Tag color={C.green}>Activo</Tag>}
+            {ret ? <Tag color="#4b5563">Retirado {f.fecha_retiro ? `· ${fmtFecha(f.fecha_retiro)}` : ''}{f.motivo_retiro ? ` · ${f.motivo_retiro}` : ''}</Tag> : <Tag color={C.green}>Activo</Tag>}
             {!c.is_active && !ret && <Tag color={C.text3}>No evaluado en Competencias</Tag>}
           </div>
 
@@ -461,8 +492,13 @@ export default function DatosColaboradoresTab() {
                 <Btn variant="light" onClick={() => abrirForm(c)}><Pencil size={14} />Editar datos</Btn>
                 {ret
                   ? <Btn variant="light" onClick={() => reactivar(c)} disabled={saving}><UserCheck size={14} />Reactivar</Btn>
-                  : <Btn variant="amber" onClick={() => setConfirm({ tipo: 'retirar', colab: c, fecha: hoyISO() })}><UserX size={14} />Marcar como retirado</Btn>}
+                  : <Btn variant="light" onClick={() => setConfirm({ tipo: 'retirar', colab: c, fecha: hoyISO() })}><UserX size={14} />Marcar como retirado</Btn>}
               </>
+            )}
+            {can.terminar && !ret && (
+              <Btn variant="amber" onClick={() => setConfirm({ tipo: 'terminar', colab: c, fecha: hoyISO(), motivo: '', detalle: '' })}>
+                <UserX size={14} />Terminar contrato
+              </Btn>
             )}
             {can.delete && (
               <Btn variant="danger" onClick={() => setConfirm({ tipo: 'eliminar', colab: c })}><Trash2 size={14} />Eliminar ficha</Btn>
@@ -558,6 +594,68 @@ export default function DatosColaboradoresTab() {
               </div>
             ) : <p style={{ fontSize: 13, color: C.text3, padding: '20px 0' }}>No tiene hijos registrados.</p>
           )}
+
+          {tabDet === 'salud' && can.saludVer && (() => {
+            const sa = c.salud || {};
+            const imc = calcularIMC(sa.peso_kg, sa.estatura_cm);
+            const exs = c.examenes || [];
+            return (
+              <div>
+                <KV k="Peso" v={sa.peso_kg != null ? `${sa.peso_kg} kg${sa.fecha_medicion ? ` (${fmtFecha(sa.fecha_medicion)})` : ''}` : null} />
+                <KV k="Estatura" v={sa.estatura_cm != null ? `${sa.estatura_cm} cm` : null} />
+                <KV k="IMC" v={imc ? <span>{imc.valor} {' '}
+                  <Tag color={imc.categoria === 'Normal' ? C.green : C.amber}>{imc.categoria}</Tag></span> : null} />
+                <KV k="Medicamentos" v={sa.medicamentos} />
+                <KV k="Enfermedad diagnosticada" v={sa.enfermedades} />
+                <KV k="Alergias" v={sa.alergias} />
+
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', margin: '18px 0 8px' }}>
+                  <p style={{ fontSize: 12, fontWeight: 700, color: C.green, textTransform: 'uppercase', letterSpacing: .8, display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <Stethoscope size={14} />Exámenes y seguimiento ({exs.length})
+                  </p>
+                  {can.saludEdit && (
+                    <Btn variant="light" small onClick={() => setExModal({ colab: c, id: null, data: { ...EXAMEN_VACIO } })}>
+                      <Plus size={13} />Agregar examen
+                    </Btn>
+                  )}
+                </div>
+                {exs.length === 0 ? (
+                  <p style={{ fontSize: 13, color: C.text3, padding: '10px 0' }}>Sin exámenes registrados.</p>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    {exs.map((x) => {
+                      const dp = diasHasta(x.proximo_control);
+                      return (
+                        <div key={x.id} style={{ border: `1px solid ${C.border}`, borderRadius: 10, padding: '10px 12px' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                            <Tag color={x.tipo === 'Ingreso' ? C.green : x.tipo === 'Periódico' ? '#1d4ed8' : x.tipo === 'Retiro' ? '#4b5563' : C.olive}>{x.tipo}</Tag>
+                            <span style={{ fontSize: 12.5, fontWeight: 700, color: C.dark }}>{x.fecha ? fmtFecha(x.fecha) : 'Sin fecha'}</span>
+                            {x.proximo_control && (
+                              <Tag color={dp != null && dp <= DIAS_AVISO_CONTRATO ? C.amber : C.text2}>
+                                Próx. control {fmtFecha(x.proximo_control)}{dp != null && dp < 0 ? ' · vencido' : ''}
+                              </Tag>
+                            )}
+                            <span style={{ flex: 1 }} />
+                            {can.saludEdit && (
+                              <>
+                                <button type="button" title="Editar" onClick={() => setExModal({ colab: c, id: x.id, data: Object.fromEntries(Object.keys(EXAMEN_VACIO).map((k) => [k, x[k] ?? ''])) })}
+                                  style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: C.text2 }}><Pencil size={14} /></button>
+                                <button type="button" title="Eliminar" onClick={() => setConfirm({ tipo: 'examen', colab: c, examen: x })}
+                                  style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: '#b02020' }}><Trash2 size={14} /></button>
+                              </>
+                            )}
+                          </div>
+                          {x.resultado && <p style={{ fontSize: 12.5, color: C.dark, marginTop: 6 }}><b>Resultado:</b> {x.resultado}</p>}
+                          {x.recomendaciones && <p style={{ fontSize: 12.5, color: C.dark, marginTop: 4, whiteSpace: 'pre-wrap' }}><b>Recomendaciones:</b> {x.recomendaciones}</p>}
+                          {x.seguimiento && <p style={{ fontSize: 12.5, color: C.text2, marginTop: 4, whiteSpace: 'pre-wrap' }}><b>Seguimiento:</b> {x.seguimiento}</p>}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </div>
       </div>
     );
@@ -663,6 +761,21 @@ export default function DatosColaboradoresTab() {
           <Field label="Calzado"><input style={inputSt} value={d.talla_calzado} onChange={(e) => setF('talla_calzado', e.target.value)} /></Field>
         </div>
 
+        {can.saludEdit && (
+          <>
+            <SectionTitle icon={Stethoscope}>Salud (dato sensible)</SectionTitle>
+            <div style={g2}>
+              <Field label="Peso (kg)"><input type="number" step="0.1" min="20" max="300" style={inputSt} value={d.salud.peso_kg} onChange={(e) => setSalud('peso_kg', e.target.value)} /></Field>
+              <Field label="Estatura (cm)"><input type="number" step="0.1" min="100" max="230" style={inputSt} value={d.salud.estatura_cm} placeholder="163" onChange={(e) => setSalud('estatura_cm', e.target.value)} /></Field>
+              <Field label="Fecha de medición"><input type="date" style={inputSt} value={d.salud.fecha_medicion} onChange={(e) => setSalud('fecha_medicion', e.target.value)} /></Field>
+              <Field label="Medicamentos que consume"><input style={inputSt} value={d.salud.medicamentos} onChange={(e) => setSalud('medicamentos', e.target.value)} /></Field>
+              <Field label="Enfermedad diagnosticada"><input style={inputSt} value={d.salud.enfermedades} onChange={(e) => setSalud('enfermedades', e.target.value)} /></Field>
+              <Field label="Alergias"><input style={inputSt} value={d.salud.alergias} onChange={(e) => setSalud('alergias', e.target.value)} /></Field>
+            </div>
+            <p style={{ fontSize: 11.5, color: C.text3, marginTop: 4 }}>Los exámenes se registran desde la ficha → pestaña "Salud y exámenes".</p>
+          </>
+        )}
+
         <SectionTitle icon={Baby}>Hijos</SectionTitle>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
           {d.hijos.map((h, i) => (
@@ -738,7 +851,7 @@ export default function DatosColaboradoresTab() {
       </div>
 
       {/* Mensajes */}
-      {msg && !msg.enForm && (
+      {msg && !msg.enForm && !msg.enExamen && (
         <div className="flex items-start gap-2" style={{
           borderRadius: 10, padding: '9px 12px', fontSize: 13,
           background: msg.type === 'error' ? '#fef3e2' : '#eef8f2',
@@ -811,7 +924,7 @@ export default function DatosColaboradoresTab() {
       <Dialog open={!!colabDetalle && !form} onOpenChange={(o) => { if (!o && !saving) setDetalle(null); }}>
         <DialogContent className="sm:max-w-4xl max-h-[92vh] overflow-y-auto">
           <DialogTitle className="sr-only">Ficha del colaborador</DialogTitle>
-          <DialogDescription className="sr-only">Datos personales, laborales y familiares</DialogDescription>
+          <DialogDescription className="sr-only">Datos personales, laborales e hijos</DialogDescription>
           {Detalle()}
         </DialogContent>
       </Dialog>
@@ -831,11 +944,15 @@ export default function DatosColaboradoresTab() {
       <Dialog open={!!confirm} onOpenChange={(o) => { if (!o && !saving) setConfirm(null); }}>
         <DialogContent className="sm:max-w-md">
           <DialogTitle style={{ fontSize: 17, color: C.dark }}>
-            {confirm?.tipo === 'retirar' ? 'Marcar como retirado' : 'Eliminar ficha'}
+            {confirm?.tipo === 'terminar' ? 'Terminar contrato' : confirm?.tipo === 'retirar' ? 'Marcar como retirado' : confirm?.tipo === 'examen' ? 'Eliminar examen' : 'Eliminar ficha'}
           </DialogTitle>
           <DialogDescription style={{ fontSize: 13, color: C.text2, marginTop: 4 }}>
-            {confirm?.tipo === 'retirar'
-              ? <>«{confirm?.colab?.nombre_completo}» quedará como retirado y dejará de aparecer en Evaluación de Competencias. Sus evaluaciones se conservan.</>
+            {confirm?.tipo === 'examen'
+              ? <>Se eliminará el examen «{confirm?.examen?.tipo}{confirm?.examen?.fecha ? ` · ${fmtFecha(confirm.examen.fecha)}` : ''}» de {confirm?.colab?.nombre_completo}. No se puede deshacer.</>
+              : confirm?.tipo === 'retirar'
+              ? <>«{confirm?.colab?.nombre_completo}» quedará como retirado y dejará de aparecer en Evaluación de Competencias (sus evaluaciones se conservan). <b>No se envían correos.</b></>
+              : confirm?.tipo === 'terminar'
+              ? <>«{confirm?.colab?.nombre_completo}» quedará como retirado y dejará de aparecer en Evaluación de Competencias (sus evaluaciones se conservan). Se enviará un correo a <b>SST</b> para programar el examen de egreso y a <b>contabilidad</b> para iniciar la liquidación.</>
               : <>Se borrarán la ficha, la foto, los hijos y el salario de «{confirm?.colab?.nombre_completo}». No se puede deshacer. Su registro y evaluaciones en Competencias <b>no</b> se tocan.</>}
           </DialogDescription>
           {confirm?.tipo === 'retirar' && (
@@ -843,13 +960,58 @@ export default function DatosColaboradoresTab() {
               <input type="date" style={inputSt} value={confirm.fecha || ''} onChange={(e) => setConfirm((c) => ({ ...c, fecha: e.target.value }))} />
             </Field>
           )}
+          {confirm?.tipo === 'terminar' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 6 }}>
+              <Field label="Fecha de terminación" req>
+                <input type="date" style={inputSt} value={confirm.fecha || ''} onChange={(e) => setConfirm((c) => ({ ...c, fecha: e.target.value }))} />
+              </Field>
+              <Field label="Motivo">
+                <Sel value={confirm.motivo} onChange={(v) => setConfirm((c) => ({ ...c, motivo: v }))} options={MOTIVOS_RETIRO} />
+              </Field>
+              <Field label="Detalle (opcional)">
+                <input style={inputSt} value={confirm.detalle || ''} onChange={(e) => setConfirm((c) => ({ ...c, detalle: e.target.value }))} />
+              </Field>
+            </div>
+          )}
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 12 }}>
             <Btn variant="light" onClick={() => setConfirm(null)} disabled={saving}>Cancelar</Btn>
-            <Btn variant={confirm?.tipo === 'eliminar' ? 'danger' : 'amber'} onClick={ejecutarConfirm} disabled={saving}>
-              {saving ? <Loader2 size={14} className="animate-spin" /> : confirm?.tipo === 'eliminar' ? <Trash2 size={14} /> : <UserX size={14} />}
-              {confirm?.tipo === 'eliminar' ? 'Eliminar' : 'Marcar retirado'}
+            <Btn variant={confirm?.tipo === 'terminar' || confirm?.tipo === 'retirar' ? 'amber' : 'danger'} onClick={ejecutarConfirm}
+              disabled={saving || ((confirm?.tipo === 'terminar' || confirm?.tipo === 'retirar') && !confirm?.fecha)}>
+              {saving ? <Loader2 size={14} className="animate-spin" /> : (confirm?.tipo === 'terminar' || confirm?.tipo === 'retirar') ? <UserX size={14} /> : <Trash2 size={14} />}
+              {confirm?.tipo === 'terminar' ? 'Terminar contrato' : confirm?.tipo === 'retirar' ? 'Marcar retirado' : 'Eliminar'}
             </Btn>
           </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* ─── MODAL: Examen ─── */}
+      <Dialog open={!!exModal} onOpenChange={(o) => { if (!o && !saving) { setExModal(null); setMsg(null); } }}>
+        <DialogContent className="sm:max-w-xl max-h-[92vh] overflow-y-auto">
+          <DialogTitle style={{ fontSize: 17, color: C.dark }}>{exModal?.id ? 'Editar examen' : 'Registrar examen'}</DialogTitle>
+          <DialogDescription style={{ fontSize: 13, color: C.text2 }}>{exModal?.colab?.nombre_completo}</DialogDescription>
+          {exModal && (
+            <form onSubmit={guardarExamen}>
+              <div style={{ display: 'grid', gap: 10, gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))' }}>
+                <Field label="Tipo" req><Sel value={exModal.data.tipo} onChange={(v) => setEx('tipo', v)} options={TIPOS_EXAMEN} /></Field>
+                <Field label="Fecha"><input type="date" style={inputSt} value={exModal.data.fecha} onChange={(e) => setEx('fecha', e.target.value)} /></Field>
+                <Field label="Próximo control"><input type="date" style={inputSt} value={exModal.data.proximo_control} onChange={(e) => setEx('proximo_control', e.target.value)} /></Field>
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 10 }}>
+                <Field label="Resultado / concepto"><textarea rows={2} style={{ ...inputSt, resize: 'vertical' }} value={exModal.data.resultado} onChange={(e) => setEx('resultado', e.target.value)} /></Field>
+                <Field label="Recomendaciones"><textarea rows={3} style={{ ...inputSt, resize: 'vertical' }} value={exModal.data.recomendaciones} onChange={(e) => setEx('recomendaciones', e.target.value)} /></Field>
+                <Field label="Seguimiento"><textarea rows={2} style={{ ...inputSt, resize: 'vertical' }} value={exModal.data.seguimiento} onChange={(e) => setEx('seguimiento', e.target.value)} /></Field>
+              </div>
+              {msg?.type === 'error' && msg.enExamen && (
+                <div className="flex items-start gap-2" style={{ marginTop: 12, borderRadius: 10, padding: '9px 12px', fontSize: 13, background: '#fef3e2', border: '1px solid #f3c98b', color: '#854f0b' }}>
+                  <AlertTriangle size={15} style={{ marginTop: 2 }} /><span>{msg.text}</span>
+                </div>
+              )}
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 14 }}>
+                <Btn variant="light" onClick={() => setExModal(null)} disabled={saving}>Cancelar</Btn>
+                <Btn type="submit" disabled={saving}>{saving ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />}Guardar</Btn>
+              </div>
+            </form>
+          )}
         </DialogContent>
       </Dialog>
     </div>

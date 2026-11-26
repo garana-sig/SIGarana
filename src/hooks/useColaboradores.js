@@ -9,6 +9,8 @@
 //   colaborador_ficha    → 1:1 datos personales, contrato, seg. social, tallas, foto
 //   colaborador_salario  → 1:1 salario + banco + n.° cuenta (RLS propia: permiso :salario)
 //   colaborador_hijo     → 1:N hijos
+//   colaborador_salud    → 1:1 peso, estatura, medicamentos, enfermedades, alergias (permiso :salud)
+//   colaborador_examen   → 1:N exámenes ocupacionales y seguimiento (permiso :salud)
 // Bucket: colaboradores-fotos (PRIVADO) → createSignedUrls
 //
 // Reglas aplicadas (technical-learnings):
@@ -17,6 +19,9 @@
 //   - Fechas date-only → parseLocalDate (Colombia UTC-5).
 //   - Foto se sube ANTES del insert de la ficha.
 //
+// Terminar contrato: RPC colab_terminar_contrato (permiso :terminar o :edit) → retira y
+// encola correos a SST (examen de egreso) y contabilidad (liquidación); luego se
+// dispara la función colaboradores-alerts para enviarlos de inmediato.
 // Retiro: ficha.is_active=false + fecha_retiro, y además ec_empleado.is_active=false
 // (deja de salir en Competencias). Reactivar NO reactiva en Competencias.
 // ═══════════════════════════════════════════════════════════════════
@@ -32,10 +37,12 @@ export const TIPOS_CONTRATO    = ['Indefinido', 'Fijo', 'Obra o labor', 'Aprendi
 export const ESTADOS_CIVILES   = ['Soltero(a)', 'Casado(a)', 'Cohabitante legal', 'Divorciado(a)', 'Viudo(a)'];
 export const TIPOS_SANGRE      = ['O+', 'O-', 'A+', 'A-', 'B+', 'B-', 'AB+', 'AB-'];
 export const NIVELES_EDUCATIVOS = ['Primaria', 'Bachillerato', 'Técnico', 'Tecnólogo', 'Profesional', 'Posgrado'];
+export const TIPOS_EXAMEN      = ['Ingreso', 'Periódico', 'Retiro', 'Optometría', 'Espirometría', 'Audiometría', 'Complementario', 'Otro'];
 export const PARENTESCOS       = ['Madre', 'Padre', 'Esposo(a)', 'Compañero(a)', 'Hijo(a)', 'Hermano(a)', 'Otro'];
 
 // Días antes del fin de contrato para mostrar aviso
 export const DIAS_AVISO_CONTRATO = 30;
+export const MOTIVOS_RETIRO = ['Despido', 'Renuncia', 'Terminación de obra o labor', 'Vencimiento del contrato', 'Mutuo acuerdo', 'Otro'];
 
 // ─── Helpers de fecha (date-only, sin desfase UTC) ─────────────────
 export function parseLocalDate(s) {
@@ -95,6 +102,15 @@ export function diasHasta(fechaISO) {
   const f = parseLocalDate(fechaISO);
   if (!f) return null;
   return Math.round((f - hoy0()) / 86400000);
+}
+
+/** IMC y clasificación OMS (peso kg, estatura cm). */
+export function calcularIMC(pesoKg, estaturaCm) {
+  const p = Number(pesoKg), e = Number(estaturaCm) / 100;
+  if (!p || !e) return null;
+  const v = Math.round((p / (e * e)) * 10) / 10;
+  const cat = v < 18.5 ? 'Bajo peso' : v < 25 ? 'Normal' : v < 30 ? 'Sobrepeso' : 'Obesidad';
+  return { valor: v, categoria: cat };
 }
 
 /** ¿Cumple años en el mes actual? */
@@ -259,11 +275,24 @@ export function useColaboradores() {
         };
       });
 
+      // Salud y exámenes: sin permiso :salud, RLS devuelve [] (no es error)
+      const [{ data: sal2 }, { data: exs }] = await Promise.all([
+        supabase.from('colaborador_salud').select('*'),
+        supabase.from('colaborador_examen').select('*')
+          .order('fecha', { ascending: false, nullsFirst: false })
+          .order('created_at', { ascending: false }),
+      ]);
+      const saludMap = {};
+      (sal2 || []).forEach((x) => { saludMap[x.empleado_id] = x; });
+      const exMap = {};
+      (exs || []).forEach((x) => { (exMap[x.empleado_id] ||= []).push(x); });
+
       const lista = (emps || []).map((e) => {
         const ficha = Array.isArray(e.ficha) ? e.ficha[0] : e.ficha;
         const hijos = (e.hijos || []).slice().sort((a, b) => (edadHijo(b) ?? -1) - (edadHijo(a) ?? -1));
         const pago = salMap[e.id] || null;
-        return { ...e, ficha, hijos, pago, salario: pago?.salario ?? null };
+        return { ...e, ficha, hijos, pago, salario: pago?.salario ?? null,
+          salud: saludMap[e.id] || null, examenes: exMap[e.id] || [] };
       });
 
       setColaboradores(lista);
@@ -333,6 +362,32 @@ export function useColaboradores() {
     if (e) throw e;
   };
 
+  // ── Salud: upsert / borrar (solo si viene data.salud) ────────────
+  const syncSalud = async (empleadoId, salud) => {
+    if (salud === undefined) return; // sin permiso :salud
+    const num = (v) => (v === '' || v == null ? null : Number(String(v).replace(',', '.')));
+    let estatura = num(salud.estatura_cm);
+    if (estatura && estatura < 3) estatura = Math.round(estatura * 100); // 1.63 → 163
+    const payload = {
+      peso_kg: num(salud.peso_kg),
+      estatura_cm: estatura,
+      fecha_medicion: salud.fecha_medicion || null,
+      medicamentos: t(salud.medicamentos),
+      enfermedades: t(salud.enfermedades),
+      alergias: t(salud.alergias),
+    };
+    const vacio = Object.values(payload).every((v) => v == null);
+    if (vacio) {
+      const { error: e } = await supabase.from('colaborador_salud').delete().eq('empleado_id', empleadoId);
+      if (e) throw e;
+      return;
+    }
+    const { error: e } = await supabase
+      .from('colaborador_salud')
+      .upsert({ empleado_id: empleadoId, ...payload }, { onConflict: 'empleado_id' });
+    if (e) throw e;
+  };
+
   // ══════════════════════════════════════════════════════════════════
   //  CREAR
   //  data = { ...empleado, ...ficha, hijos: [], salario?: number|'' }
@@ -385,6 +440,7 @@ export function useColaboradores() {
 
       await syncHijos(empleadoId, data.hijos || [], []);
       await syncSalario(empleadoId, data);
+      await syncSalud(empleadoId, data.salud);
 
       await fetchAll();
       return { success: true, id: empleadoId };
@@ -423,6 +479,7 @@ export function useColaboradores() {
 
       await syncHijos(colab.id, data.hijos || [], colab.hijos || []);
       await syncSalario(colab.id, data);
+      await syncSalud(colab.id, data.salud);
 
       if (colab.ficha?.foto_path && colab.ficha.foto_path !== fotoPath) await borrarFoto(colab.ficha.foto_path);
 
@@ -471,6 +528,26 @@ export function useColaboradores() {
     }
   }, [fetchAll]);
 
+  const terminarContrato = useCallback(async (colab, fecha, motivo) => {
+    try {
+      if (!fecha) return { success: false, error: 'Indica la fecha de terminación.' };
+      const { error: e } = await supabase.rpc('colab_terminar_contrato', {
+        p_empleado: colab.id, p_fecha: fecha, p_motivo: motivo || null,
+      });
+      if (e) throw e;
+      // Envío inmediato de los correos (si falla, salen en el envío automático de mañana)
+      let correoOk = true;
+      try {
+        const { data, error: ef } = await supabase.functions.invoke('colaboradores-alerts', { body: {} });
+        if (ef || data?.ok === false) correoOk = false;
+      } catch { correoOk = false; }
+      await fetchAll();
+      return { success: true, correoOk };
+    } catch (e) {
+      return { success: false, error: friendlyError(e) };
+    }
+  }, [fetchAll]);
+
   const reactivarColaborador = useCallback(async (colab) => {
     try {
       const { error: e } = await supabase
@@ -495,6 +572,8 @@ export function useColaboradores() {
       if (e1) throw e1;
       // Salario: si no hay permiso, RLS no borra nada (no es error)
       await supabase.from('colaborador_salario').delete().eq('empleado_id', colab.id);
+      await supabase.from('colaborador_salud').delete().eq('empleado_id', colab.id);
+      await supabase.from('colaborador_examen').delete().eq('empleado_id', colab.id);
       const { error: e2 } = await supabase.from('colaborador_ficha').delete().eq('empleado_id', colab.id);
       if (e2) throw e2;
       await borrarFoto(colab.ficha?.foto_path);
@@ -504,6 +583,51 @@ export function useColaboradores() {
       return { success: false, error: friendlyError(e) };
     }
   }, []);
+
+  // ══════════════════════════════════════════════════════════════════
+  //  EXÁMENES Y SEGUIMIENTO (permiso :salud)
+  // ══════════════════════════════════════════════════════════════════
+  const buildExamen = (d) => ({
+    tipo:            d.tipo,
+    fecha:           d.fecha || null,
+    resultado:       t(d.resultado),
+    recomendaciones: t(d.recomendaciones),
+    seguimiento:     t(d.seguimiento),
+    proximo_control: d.proximo_control || null,
+  });
+
+  const saveExamen = useCallback(async (empleadoId, data, id = null) => {
+    try {
+      if (!TIPOS_EXAMEN.includes(data.tipo)) return { success: false, error: 'Selecciona el tipo de examen.' };
+      if (!data.fecha && !t(data.resultado) && !t(data.recomendaciones)) {
+        return { success: false, error: 'Indica al menos la fecha, el resultado o las recomendaciones.' };
+      }
+      if (id) {
+        const { error: e } = await supabase.from('colaborador_examen').update(buildExamen(data)).eq('id', id);
+        if (e) throw e;
+      } else {
+        const { data: auth } = await supabase.auth.getUser();
+        const { error: e } = await supabase.from('colaborador_examen')
+          .insert({ empleado_id: empleadoId, ...buildExamen(data), created_by: auth?.user?.id ?? null });
+        if (e) throw e;
+      }
+      await fetchAll();
+      return { success: true };
+    } catch (e) {
+      return { success: false, error: friendlyError(e) };
+    }
+  }, [fetchAll]);
+
+  const deleteExamen = useCallback(async (id) => {
+    try {
+      const { error: e } = await supabase.from('colaborador_examen').delete().eq('id', id);
+      if (e) throw e;
+      await fetchAll();
+      return { success: true };
+    } catch (e) {
+      return { success: false, error: friendlyError(e) };
+    }
+  }, [fetchAll]);
 
   // ── URLs frescas (p. ej. antes de imprimir/exportar) ──────────────
   const getFotoUrlsFrescas = useCallback(async (lista) => {
@@ -520,7 +644,8 @@ export function useColaboradores() {
     colaboradores, fotoUrls, loading, error,
     fetchAll,
     createColaborador, updateColaborador, cambiarFoto,
-    retirarColaborador, reactivarColaborador, deleteColaborador,
+    retirarColaborador, terminarContrato, reactivarColaborador, deleteColaborador,
+    saveExamen, deleteExamen,
     getFotoUrlsFrescas,
   };
 }

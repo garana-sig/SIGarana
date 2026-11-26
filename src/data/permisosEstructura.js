@@ -171,6 +171,8 @@ export const ESTRUCTURA_PERMISOS = [
           eliminar: 'sst_bienestar:colaboradores:delete',
           extras: [
             { code: 'sst_bienestar:colaboradores:salario', label: 'Ver y editar salarios' },
+            { code: 'sst_bienestar:colaboradores:salud',   label: 'Ver y editar datos de salud y exámenes' },
+            { code: 'sst_bienestar:colaboradores:terminar', label: 'Terminar contrato (avisa a SST y contabilidad)' },
             { code: 'sst_bienestar:colaboradores:export',  label: 'Exportar' },
           ] },
       ] },
