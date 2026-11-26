@@ -162,6 +162,18 @@ export const ESTRUCTURA_PERMISOS = [
             { code: 'sst:matriz_peligros:export', label: 'Exportar' },
           ] },
       ] },
+      { nombre: 'Gestión humana', submodulos: [
+        // "Ver" usa :access (no :view) para que la pestaña quede restringida
+        { id: 'datos_colaboradores', nombre: 'Datos Colaboradores', desc: 'Fichas, foto, contrato e hijos del personal',
+          ver:      'sst_bienestar:colaboradores:access',
+          crear:    'sst_bienestar:colaboradores:create',
+          editar:   'sst_bienestar:colaboradores:edit',
+          eliminar: 'sst_bienestar:colaboradores:delete',
+          extras: [
+            { code: 'sst_bienestar:colaboradores:salario', label: 'Ver y editar salarios' },
+            { code: 'sst_bienestar:colaboradores:export',  label: 'Exportar' },
+          ] },
+      ] },
     ],
   },
 ];

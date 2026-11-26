@@ -1,9 +1,10 @@
 import React, { useState, useEffect } from 'react';
-import { X, Upload, FileText, Save, AlertCircle, CheckCircle } from 'lucide-react';
+import { X, Upload, FileText, Save, AlertCircle, CheckCircle, Repeat } from 'lucide-react';
 import { supabase } from '../../../lib/supabase';
 import { useAuth } from '../../../context/AuthContext';
 import { useDocumentActions } from '../../../hooks/useDocumentActions';
 import { useDocumentTraceability } from '../../../hooks/useDocumentTraceability'; // 🆕
+import ReemplazarDocumentoModal from './ReemplazarDocumentoModal'; // 🆕 nov-2026
 
 /**
  * Modal unificado para editar documentos
@@ -24,6 +25,14 @@ import { useDocumentTraceability } from '../../../hooks/useDocumentTraceability'
  *    ÚLTIMO CAMBIO (fecha del documento que muestra el Listado Maestro) y
  *    MOTIVO. Se permite reemplazar el archivo por PDF (máx. 10 MB, igual
  *    que en la creación).
+ *
+ * 🆕 v nov-2026 — Trazabilidad en firme:
+ *    · PRIMER ARCHIVO: si el documento aún no tiene archivo, subirlo completa
+ *      la versión actual (sin versión nueva, motivo ni aprobación) y queda en
+ *      la bitácora (document_event 'carga_inicial_archivo').
+ *    · Botón "Reemplazar / cambiar de proceso" (ReemplazarDocumentoModal):
+ *      crea el documento nuevo que reemplaza a este; al aprobarse, este
+ *      queda OBSOLETO.
  */
 
 // Mismo formato que el CHECK de la tabla document (document_code_format)
@@ -81,6 +90,7 @@ const EditDocumentModal = ({ document, isOpen, onClose, onSuccess }) => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [uploadProgress, setUploadProgress] = useState(0);
+  const [showReemplazo, setShowReemplazo] = useState(false); // 🆕 nov-2026
 
   // Inicializar formulario cuando se abre el modal
   useEffect(() => {
@@ -209,7 +219,7 @@ const EditDocumentModal = ({ document, isOpen, onClose, onSuccess }) => {
 
       console.log('📎 Archivo seleccionado:', file.name, file.type);
       setNewFile(file);
-      setShowReasonField(!directMode); // 🆕 En corrección directa no se pide motivo
+      setShowReasonField(!directMode && !!document.file_path); // 🆕 Sin motivo en corrección directa ni en el primer archivo
       setError(null);
     }
   };
@@ -500,6 +510,63 @@ const EditDocumentModal = ({ document, isOpen, onClose, onSuccess }) => {
     return true;
   };
 
+  // ─────────────────────────────────────────────────────────────────────────
+  // 🆕 PRIMER ARCHIVO (nov-2026): el documento no tenía archivo → se completa
+  // la versión actual. Sin versión nueva, motivo ni aprobación; queda en bitácora.
+  // ─────────────────────────────────────────────────────────────────────────
+  const saveFirstFile = async () => {
+    const ext = newFile.name.split('.').pop().toLowerCase();
+    const folder = document?.document_type?.code || String(document.code || '').slice(0, 2) || 'general';
+    const v = document.version || document.current_version || 1;
+    let path = `${folder}/${document.code}_v${v}.${ext}`;
+    setUploadProgress(40);
+    let { error: upErr } = await supabase.storage.from('documents')
+      .upload(path, newFile, { cacheControl: '3600', upsert: false });
+    if (upErr && /exist|duplicate/i.test(upErr.message || '')) {
+      path = `${folder}/${document.code}_v${v}_${Date.now()}.${ext}`;
+      ({ error: upErr } = await supabase.storage.from('documents')
+        .upload(path, newFile, { cacheControl: '3600', upsert: false }));
+    }
+    if (upErr) throw new Error(`Error al subir archivo: ${upErr.message}`);
+
+    setUploadProgress(75);
+    const patch = {
+      file_path: path,
+      file_name: newFile.name,
+      file_size: newFile.size,
+      mime_type: newFile.type || null,
+      updated_by: user?.id || null,
+      updated_at: new Date().toISOString(),
+    };
+    if (hasMetadataChanges()) {
+      Object.assign(patch, {
+        objective: formData.objective || null,
+        scope: formData.scope || null,
+        responsible: formData.responsible || null,
+        storage_location: formData.storage_location || null,
+        retention_central: formData.retention_central ? parseInt(formData.retention_central) : null,
+        file_type_magnetic: formData.file_type_magnetic,
+        file_type_physical: formData.file_type_physical,
+        retention_management: formData.retention_management !== '' && formData.retention_management != null ? parseInt(formData.retention_management) : null,
+        disposition_total_conservation: formData.disposition_total_conservation,
+        disposition_selection: formData.disposition_selection,
+        disposition_elimination: formData.disposition_elimination,
+      });
+    }
+    const { data: upd, error: updErr } = await supabase.from('document')
+      .update(patch).eq('id', document.id).select('id');
+    if (updErr) throw updErr;
+    if (!upd || upd.length === 0) throw new Error('No tienes permiso para editar este documento');
+
+    await supabase.from('document_event').insert({
+      document_id: document.id,
+      event_type: 'carga_inicial_archivo',
+      detail: `Primer archivo de ${document.code} v${String(v).padStart(2, '0')}: ${newFile.name}`,
+      created_by: user?.id,
+    });
+    setUploadProgress(100);
+  };
+
   // Manejar guardado
   const handleSave = async () => {
     try {
@@ -528,6 +595,20 @@ const EditDocumentModal = ({ document, isOpen, onClose, onSuccess }) => {
       if (!hasFileChange && !hasMetaChange) {
         setError('No hay cambios para guardar');
         setLoading(false);
+        return;
+      }
+
+      // 🆕 Primer archivo del documento: completa la versión actual
+      if (hasFileChange && !document.file_path) {
+        if (!window.confirm(
+          `¿Cargar el primer archivo de ${document.code}?\n\n` +
+          `• Completa la versión actual (v${String(document.version || 1).padStart(2, '0')}): no crea versión nueva ni pide aprobación.\n` +
+          `• Queda registrado quién lo subió y cuándo.`
+        )) { setLoading(false); return; }
+        await saveFirstFile();
+        alert(`✅ Archivo cargado en ${document.code}`);
+        onSuccess();
+        onClose();
         return;
       }
 
@@ -651,6 +732,8 @@ const EditDocumentModal = ({ document, isOpen, onClose, onSuccess }) => {
               <ul className="list-disc list-inside space-y-1">
                 <li><strong>Solo metadatos:</strong> Se guardan inmediatamente sin aprobación</li>
                 <li><strong>Cambio de archivo:</strong> Crea nueva versión que requiere aprobación de gerencia</li>
+                <li><strong>Primer archivo</strong> (documento sin archivo): completa la versión actual, sin aprobación</li>
+                <li><strong>Cambio de proceso o código:</strong> usa <em>Reemplazar / cambiar de proceso</em></li>
               </ul>
             </div>
           </div>
@@ -1047,6 +1130,22 @@ const EditDocumentModal = ({ document, isOpen, onClose, onSuccess }) => {
             </div>
           )}
 
+          {/* 🆕 Reemplazar / cambiar de proceso (solo con trazabilidad activa) */}
+          {!directMode && !traceabilityLoading && traceabilityEnabled && document.status === 'published'
+            && (isAdmin || hasPermission('gestion_documental:documentos:edit')) && (
+            <div className="border-2 border-dashed rounded-lg p-4 flex items-center justify-between gap-3" style={{ borderColor: '#6f7b2c' }}>
+              <div className="text-sm">
+                <p className="font-bold" style={{ color: '#2e5244' }}>¿El documento cambia de proceso o de código?</p>
+                <p className="text-xs text-gray-600">Se crea uno nuevo que lo reemplaza; al aprobarse, este queda obsoleto.</p>
+              </div>
+              <button onClick={() => setShowReemplazo(true)} disabled={loading}
+                className="flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium text-white whitespace-nowrap disabled:opacity-50"
+                style={{ backgroundColor: '#6f7b2c' }}>
+                <Repeat className="h-4 w-4" /> Reemplazar / cambiar de proceso
+              </button>
+            </div>
+          )}
+
           {/* Botones de acción */}
           <div className="flex gap-3 pt-4 border-t" style={{ borderColor: '#dedecc' }}>
             <button
@@ -1070,6 +1169,9 @@ const EditDocumentModal = ({ document, isOpen, onClose, onSuccess }) => {
           </div>
         </div>
       </div>
+      <ReemplazarDocumentoModal document={document} isOpen={showReemplazo}
+        onClose={() => setShowReemplazo(false)}
+        onSuccess={() => { setShowReemplazo(false); onSuccess(); onClose(); }} />
     </div>
   );
 };

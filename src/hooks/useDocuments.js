@@ -11,7 +11,7 @@ export const useDocuments = ({ searchTerm, documentTypeId, processId, status } =
   const [error, setError] = useState(null);
   const [stats, setStats] = useState({
     total: 0,
-    byStatus: { draft: 0, pending_approval: 0, published: 0, archived: 0 }
+    byStatus: { draft: 0, pending_approval: 0, published: 0, archived: 0, obsolete: 0 }
   });
 
   // 2-nov-2026: si llegan dos respuestas, solo cuenta la última pedida
@@ -74,7 +74,8 @@ export const useDocuments = ({ searchTerm, documentTypeId, processId, status } =
           draft: data?.filter(d => d.status === 'draft').length || 0,
           pending_approval: data?.filter(d => d.status === 'pending_approval').length || 0,
           published: data?.filter(d => d.status === 'published').length || 0,
-          archived: data?.filter(d => d.status === 'archived').length || 0
+          archived: data?.filter(d => d.status === 'archived').length || 0,
+          obsolete: data?.filter(d => d.status === 'obsolete').length || 0
         }
       };
 

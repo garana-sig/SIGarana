@@ -12,7 +12,8 @@ import { FileText, Eye, Download, X, ChevronLeft, Loader2 } from 'lucide-react';
 // 🆕 Sin imágenes externas; color + tono oscuro para el degradado del nodo
 const PROCESS_CONFIG = {
   'DP': { shortName: 'Dirección',           color: '#2e5244', colorDark: '#1a3028' },
-  'GS': { shortName: 'Calidad y SST',       color: '#6dbd96', colorDark: '#3f8a66' },
+  'GS': { shortName: 'Humana y SST',        color: '#6dbd96', colorDark: '#3f8a66' },   // nov-2026: absorbe GH
+  'GM': { shortName: 'Mejoramiento',        color: '#1a3a5c', colorDark: '#0f2236' },   // nov-2026: proceso nuevo
   'GC': { shortName: 'Clientes',            color: '#8a9a36', colorDark: '#4d541e' },
   'GP': { shortName: 'Producción',          color: '#3a6b56', colorDark: '#1f3d31' },
   'GR': { shortName: 'Proveedores',         color: '#4a9c73', colorDark: '#2c6a4b' },
@@ -59,6 +60,7 @@ export default function PorArea() {
       };
     });
     documents.forEach(doc => {
+      if (['archived', 'obsolete'].includes(doc.status)) return;   // nov-2026: solo vigentes
       const proc = processes.find(p => p.id === doc.process_id);
       if (!proc || !grouped[proc.code]) return;
       const typeCode = doc.document_type?.code || doc.document_type_code;

@@ -9,11 +9,12 @@ import WorkPlanTab       from './SSTBienestar/PlanesTrabajo/WorkPlanTab';
 import BienestarTab      from './SSTBienestar/PlanesTrabajo/BienestarTab';
 import EstandaresTab     from './SSTBienestar/Estandares/EstandaresTab';
 import MatrizPeligrosTab from './SSTBienestar/MatrizPeligros/MatrizPeligrosTab';
+import DatosColaboradoresTab from './SSTBienestar/Colaboradores/DatosColaboradoresTab';
 
 import {
   Shield, BookOpen, CheckSquare, AlertTriangle,
   ClipboardCheck, HardHat, Stethoscope, Heart,
-  BarChart3, ArrowRight, Construction, Plus,
+  BarChart3, ArrowRight, Construction, Plus, Users,
 } from 'lucide-react';
 
 const C = {
@@ -26,7 +27,8 @@ const TABS = [
   { id:'estandares',    label:'Estándares Mínimos',   icon:CheckSquare,    color:C.blue,    badge:'Res. 0312'   },
   { id:'matriz',        label:'Matriz de Peligros',   icon:AlertTriangle,  color:C.amber,   badge:'GTC-45'      },
   { id:'inspecciones',  label:'Inspecciones',         icon:HardHat,        color:C.purple,  badge:null          },
-  { id:'profesiograma', label:'Profesiograma',        icon:Stethoscope,    color:C.mint,    badge:null          },
+  // Solo visible con permiso sst_bienestar:colaboradores:access (gerencia siempre)
+  { id:'colaboradores', label:'Datos Colaboradores',  icon:Users,          color:C.olive,   badge:null, perm:'sst_bienestar:colaboradores:access' },
 ];
 
 const PROGRAMAS = [
@@ -174,20 +176,6 @@ function InspeccionesTab() {
   );
 }
 
-function ProfesiogramaTab() {
-  return (
-    <div style={{ display:'flex', flexDirection:'column', gap:16 }}>
-      <SectionHeader title="Profesiograma"
-        subtitle="Relación de cargos de INDECON S.A.S. con los exámenes médicos ocupacionales requeridos y EPP por cargo"
-        icon={Stethoscope} color={C.mint}/>
-      <ComingSoon title="Profesiograma"
-        desc="El módulo completo permitirá gestionar el profesiograma digital: agregar cargos, asignar riesgos por GTC-45, definir exámenes de ingreso/periódico/retiro, registrar resultados, controlar vencimientos y generar alertas."
-        fields={['Cargo / Rol','Área / Proceso','Peligros expuestos (GTC-45)','Examen de ingreso','Examen periódico (frecuencia)','Examen de retiro','Restricciones médicas','EPP requerido','Fecha último examen','Vencimiento próximo examen','Resultado / Aptitud']}
-        accentColor={C.mint}/>
-    </div>
-  );
-}
-
 // ═══════════════════════════════════════════════════════════════════
 // COMPONENTE PRINCIPAL
 // ═══════════════════════════════════════════════════════════════════
@@ -196,6 +184,7 @@ export default function SegBienestar({ initialPlan } = {}) {
   const [activeTab, setActiveTab] = useState('planes');
 
   const canView = hasPermission('sst_bienestar:view');
+  const tabsVisibles = TABS.filter(t => !t.perm || isGerencia || hasPermission(t.perm));
 
   if (!canView) return (
     <div style={{ display:'flex', alignItems:'center', justifyContent:'center', minHeight:'60vh' }}>
@@ -221,7 +210,7 @@ export default function SegBienestar({ initialPlan } = {}) {
         boxShadow:'0 2px 8px rgba(0,0,0,0.06)',
         display:'flex', gap:4, flexWrap:'wrap',
       }}>
-        {TABS.map(tab => {
+        {tabsVisibles.map(tab => {
           const TIcon = tab.icon;
           const isActive = activeTab === tab.id;
           return (
@@ -252,7 +241,7 @@ export default function SegBienestar({ initialPlan } = {}) {
       {activeTab === 'estandares'    && <EstandaresTab />}
       {activeTab === 'matriz'        && <MatrizPeligrosTab />}
       {activeTab === 'inspecciones'  && <InspeccionesTab />}
-      {activeTab === 'profesiograma' && <ProfesiogramaTab />}
+      {activeTab === 'colaboradores' && tabsVisibles.some(t => t.id === 'colaboradores') && <DatosColaboradoresTab />}
     </div>
   );
 }

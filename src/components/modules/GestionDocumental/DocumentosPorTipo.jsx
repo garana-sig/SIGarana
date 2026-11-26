@@ -58,7 +58,8 @@ export default function DocumentosPorTipo({ typeCode, typeName }) {
   const typeDocuments = useMemo(() => {
     return documents.filter(doc => {
       const code = doc.document_type?.code || doc.document_type_code;
-      return code === typeCode;
+      // nov-2026: solo vigentes (sin versiones archivadas ni obsoletos)
+      return code === typeCode && !['archived', 'obsolete'].includes(doc.status);
     });
   }, [documents, typeCode]);
 

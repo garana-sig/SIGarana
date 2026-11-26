@@ -47,7 +47,7 @@ export const PROCESS_ITEMS = {
   },
 
   '78f47837-2d79-4ee1-9826-f73a8d87010b': {
-    label: 'Gestión de Calidad y SST',
+    label: 'Gestión Humana y SST',   // nov-2026 (antes Calidad y SST)
     color: '#d97706',
     icon:  '🦺',
     items: [

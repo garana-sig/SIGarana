@@ -87,7 +87,7 @@ export const CARACTERIZACION_PROCESOS = {
     ]
   },
   GS: {
-    nombre: "Gestión de Calidad y Seguridad y Salud en el Trabajo",
+    nombre: "Gestión Humana y Seguridad y Salud en el Trabajo", // nov-2026: contenido pendiente de la nueva caracterización
     area: "Proceso Estratégico",
     responsable: "Profesional en SG-SST",
     objetivo: "Mejorar continuamente la eficacia del Sistema de Gestión Integrado, mediante la aplicación de las políticas y los objetivos de la organización manteniendo actualizada la documentación, implementando acciones de mejoramiento, disminuyendo la accidentalidad, y el ausentismo laboral y previniendo enfermedades.",

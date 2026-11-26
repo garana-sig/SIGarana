@@ -47,8 +47,9 @@ export const useDocumentTraceability = () => {
     fetchSetting();
   }, [fetchSetting]);
 
-  // Solo admin (la BD también lo valida con RLS)
-  const setTraceability = async (enabled) => {
+  // Solo admin. 🆕 nov-2026: va por la función set_document_traceability, que
+  // exige motivo para DESACTIVAR y deja el cambio en system_setting_log.
+  const setTraceability = async (enabled, reason = null) => {
     if (!isAdmin) {
       return { success: false, error: 'Solo el administrador puede cambiar la trazabilidad' };
     }
@@ -56,15 +57,10 @@ export const useDocumentTraceability = () => {
       setSaving(true);
       setError(null);
       const { data, error: updError } = await supabase
-        .from('system_setting')
-        .update({ value: enabled, updated_by: user?.id || null })
-        .eq('key', SETTING_KEY)
-        .select('value');
+        .rpc('set_document_traceability', { p_enabled: enabled, p_reason: reason });
 
       if (updError) throw updError;
-      if (!data || data.length === 0) throw new Error('No se pudo actualizar la configuración');
-
-      setTraceabilityEnabled(data[0].value === true);
+      setTraceabilityEnabled(data === true);
       return { success: true };
     } catch (err) {
       console.error('❌ Error cambiando trazabilidad:', err);

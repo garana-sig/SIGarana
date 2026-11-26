@@ -72,7 +72,8 @@ export default function GestionDocumental() {
       // 🆕 Cantidad de documentos por tipo (solo la columna necesaria)
       const { data: docs, error: docsError } = await supabase
         .from('document')
-        .select('document_type_id');
+        .select('document_type_id')
+        .not('status', 'in', '(archived,obsolete)');   // nov-2026: solo vigentes
 
       if (!docsError) {
         const counts = {};

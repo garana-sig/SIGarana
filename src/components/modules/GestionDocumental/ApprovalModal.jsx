@@ -152,6 +152,15 @@ const ApprovalModal = ({ document, isOpen, onClose, onSuccess }) => {
 
         {/* Contenido */}
         <div className="p-6 space-y-6">
+          {/* 🆕 nov-2026: aviso de reemplazo (cambio de proceso/código) */}
+          {document.replaces_document_id && (
+            <div className="bg-amber-50 border-2 border-amber-300 rounded-lg p-4 text-sm text-amber-900">
+              <p className="font-bold mb-1">Este documento reemplaza a otro</p>
+              <p>{document.change_reason || 'Cambio de proceso o de código.'}</p>
+              <p className="mt-1 text-xs">Al <strong>aprobar</strong>, el documento anterior pasa a <strong>obsoleto</strong> y los formatos de la app se pasan a {document.code}. Si lo <strong>rechazas</strong>, el anterior sigue vigente.</p>
+            </div>
+          )}
+
           {/* Información del Documento */}
           <div className="bg-gray-50 rounded-lg p-4 space-y-3">
             <div className="flex items-start gap-3">

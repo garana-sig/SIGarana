@@ -229,8 +229,8 @@ export default function ListadoMaestro({ onCreateNew, onEdit, onView }) {
   const { isAdmin, isGerencia, hasPermission, user } = useAuth();
   // v3 permisos: aprobar = admin/gerencia o permiso · editar = permiso o sus propios borradores
   const canApprove = hasPermission('gestion_documental:documentos:approve');
-  const canEditDoc = (doc) => hasPermission('gestion_documental:documentos:edit')
-    || (doc.created_by === user?.id && ['draft', 'pending_approval'].includes(doc.status));
+  const canEditDoc = (doc) => doc.status !== 'obsolete' && (hasPermission('gestion_documental:documentos:edit')
+    || (doc.created_by === user?.id && ['draft', 'pending_approval'].includes(doc.status)));
   const {
     traceabilityEnabled, loading: traceabilityLoading, saving: traceabilitySaving, setTraceability,
   } = useDocumentTraceability();
@@ -246,7 +246,16 @@ export default function ListadoMaestro({ onCreateNew, onEdit, onView }) {
         '• Admin y gerencia podrán corregir directamente código, nombre, tipo, proceso y archivo.\n' +
         '• Los cambios NO generarán versiones ni requerirán aprobación.';
     if (!window.confirm(msg)) return;
-    const res = await setTraceability(next);
+    // 🆕 nov-2026: desactivar exige motivo y queda en la bitácora (system_setting_log)
+    let reason = null;
+    if (!next) {
+      reason = window.prompt('Motivo para DESACTIVAR la trazabilidad (queda registrado con tu nombre y la fecha):', '');
+      if (reason === null) return;
+      if (!reason.trim()) { alert('El motivo es obligatorio para desactivar la trazabilidad.'); return; }
+    } else {
+      reason = 'Trazabilidad activada';
+    }
+    const res = await setTraceability(next, reason);
     if (!res.success) alert(`❌ ${res.error}`);
   };
 
@@ -256,7 +265,7 @@ export default function ListadoMaestro({ onCreateNew, onEdit, onView }) {
 
   const {
     documents = [], loading = false, error = null,
-    stats = { total: 0, byStatus: { draft: 0, pending_approval: 0, published: 0, archived: 0 } },
+    stats = { total: 0, byStatus: { draft: 0, pending_approval: 0, published: 0, archived: 0, obsolete: 0 } },
     refresh = () => {}
   } = useDocuments({ searchTerm, documentTypeId: selectedType, processId: selectedProcess, status: selectedStatus }) || {};
 
@@ -280,14 +289,19 @@ export default function ListadoMaestro({ onCreateNew, onEdit, onView }) {
       const i = ORDEN_TIPOS.indexOf(t);
       return i === -1 ? 99 : i;
     };
+    // 🆕 nov-2026: sin filtro de estado se ocultan archivados y obsoletos;
+    // si se filtra por un estado, se muestra ese estado (antes "Archivado" salía vacío)
     return documents
-      .filter(doc => doc.status !== 'archived')
+      .filter(doc => selectedStatus ? true : !['archived', 'obsolete'].includes(doc.status))
       .sort((a, b) =>
         (ordenProc.get(a.process_id) ?? 999) - (ordenProc.get(b.process_id) ?? 999) ||
         tipo(a) - tipo(b) ||
         String(a.code || '').localeCompare(String(b.code || ''), 'es', { numeric: true })
       );
-  }, [documents, processes]);
+  }, [documents, processes, selectedStatus]);
+
+  // 🆕 Código por id (para "reemplaza a" / "reemplazado por")
+  const codePorId = useMemo(() => new Map(documents.map(d => [d.id, d.code])), [documents]);
 
   // ── v4: sin paginación — se ven todos, agrupados por proceso ──────────────
   const groupedByProcess = useMemo(() =>
@@ -372,6 +386,7 @@ export default function ListadoMaestro({ onCreateNew, onEdit, onView }) {
       pending_approval: { label: 'PENDIENTE', color: '#d97706', bg: '#fef3c7' },
       published:        { label: 'PUBLICADO', color: '#059669', bg: '#d1fae5' },
       archived:         { label: 'ARCHIVADO', color: '#6b7280', bg: '#f3f4f6' },
+      obsolete:         { label: 'OBSOLETO',  color: '#991b1b', bg: '#fee2e2' },
     };
     const config = configs[status] || configs.draft;
     return (
@@ -515,6 +530,7 @@ export default function ListadoMaestro({ onCreateNew, onEdit, onView }) {
                   <option value="pending_approval">Pendiente</option>
                   <option value="published">Publicado</option>
                   <option value="archived">Archivado</option>
+                  <option value="obsolete">Obsoleto</option>
                 </select>
               </div>
               <div className="flex items-end">
@@ -616,7 +632,17 @@ export default function ListadoMaestro({ onCreateNew, onEdit, onView }) {
                         <tr key={doc.id} className="hover:bg-gray-50 transition-colors">
                           {/* CÓDIGO */}
                           <td className="p-1 border" style={{ borderColor: '#dedecc' }}>
-                            <span className="font-mono text-[10px] font-bold" style={{ color: '#2e5244' }}>{doc.code}</span>
+                            <span className="font-mono text-[10px] font-bold" style={{ color: doc.status === 'obsolete' ? '#9ca3af' : '#2e5244', textDecoration: doc.status === 'obsolete' ? 'line-through' : 'none' }}>{doc.code}</span>
+                            {doc.replaces_document_id && (
+                              <span className="block text-[9px] text-gray-500" title="Este documento reemplaza a otro">
+                                reemplaza a {codePorId.get(doc.replaces_document_id) || 'otro doc.'}
+                              </span>
+                            )}
+                            {doc.status === 'obsolete' && doc.replaced_by_document_id && (
+                              <span className="block text-[9px] font-semibold" style={{ color: '#991b1b' }} title={doc.obsolete_reason || ''}>
+                                → {codePorId.get(doc.replaced_by_document_id) || 'reemplazado'}
+                              </span>
+                            )}
                           </td>
 
                           {/* NOMBRE */}
@@ -694,6 +720,7 @@ export default function ListadoMaestro({ onCreateNew, onEdit, onView }) {
                                 pending_approval: { bg: '#dbeafe', color: '#1e40af', text: 'Pendiente' },
                                 published:        { bg: '#d1fae5', color: '#065f46', text: 'Publicado' },
                                 archived:         { bg: '#f3f4f6', color: '#4b5563', text: 'Archivado' },
+                                obsolete:         { bg: '#fee2e2', color: '#991b1b', text: 'Obsoleto'  },
                               };
                               const c = cfg[doc.status] || cfg.draft;
                               if (doc.status === 'pending_approval' && canApprove) {
@@ -708,6 +735,7 @@ export default function ListadoMaestro({ onCreateNew, onEdit, onView }) {
                               }
                               return (
                                 <Badge className="text-[9px] px-1.5 py-0.5 font-medium"
+                                  title={doc.status === 'obsolete' ? (doc.obsolete_reason || '') : undefined}
                                   style={{ backgroundColor: c.bg, color: c.color }}>{c.text}</Badge>
                               );
                             })()}
