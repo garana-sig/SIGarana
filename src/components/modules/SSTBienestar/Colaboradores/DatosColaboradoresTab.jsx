@@ -2,7 +2,7 @@
 // ═══════════════════════════════════════════════════════════════════
 // SST y Bienestar → "Datos Colaboradores"
 //   Portada  → indicadores + filtros + tarjetas con foto
-//   Detalle  → ficha completa por pestañas (Personal · Laboral · Seg. social y SST · Familia)
+//   Detalle  → ficha completa por pestañas (Personal · Laboral · Seg. social y SST · Hijos)
 //   Form     → crear / editar (incluye hijos y salario si hay permiso)
 //
 // Permisos (sst_bienestar:colaboradores:*):
@@ -434,7 +434,7 @@ export default function DatosColaboradoresTab() {
       { id: 'personal', label: 'Personal', icon: User },
       { id: 'laboral',  label: 'Laboral',  icon: Briefcase },
       { id: 'social',   label: 'Seg. social y SST', icon: HeartPulse },
-      { id: 'familia',  label: `Familia (${c.hijos?.length || 0})`, icon: Baby },
+      { id: 'familia',  label: `Hijos (${c.hijos?.length || 0})`, icon: Baby },
     ];
     return (
       <div className="grid gap-5 md:grid-cols-[220px_minmax(0,1fr)]">
